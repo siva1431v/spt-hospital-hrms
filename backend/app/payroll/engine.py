@@ -90,7 +90,7 @@ class PayrollEngine:
         emp_end = min(month_end, employee.exit_date) if hasattr(employee, 'exit_date') and employee.exit_date else month_end
         effective_days_in_month = max(0, (emp_end - emp_start).days + 1)
 
-        # Check existing payroll record to respect manual overrides
+        # Check existing payroll record to respect manual overrides (unless explicitly resetting override)
         existing = None
         if period:
             existing_result = await self.db.execute(
@@ -100,6 +100,11 @@ class PayrollEngine:
                 )
             )
             existing = existing_result.scalar_one_or_none()
+        use_existing_override = bool(
+            existing
+            and existing.is_manual_override
+            and not (override_inputs and override_inputs.get("is_manual_override") is False)
+        )
 
         # Load attendance records for the month
         att_query = select(Attendance).where(
@@ -207,7 +212,7 @@ class PayrollEngine:
         # 2. Extract Attendance Counts (Present, Absent, Leave)
         if override_inputs and "present_days" in override_inputs and override_inputs["present_days"] is not None:
             present_days = float(override_inputs["present_days"])
-        elif existing and existing.is_manual_override and existing.present_days is not None:
+        elif use_existing_override and existing.present_days is not None:
             present_days = float(existing.present_days)
         else:
             present_days = float(sum(
@@ -221,7 +226,7 @@ class PayrollEngine:
         half_days_val = float(
             override_inputs.get("half_days", 0.0) or 0.0
             if override_inputs and "half_days" in override_inputs
-            else (existing.half_days if existing and existing.is_manual_override and existing.half_days is not None else 0.0)
+            else (existing.half_days if use_existing_override and existing.half_days is not None else 0.0)
         )
         if override_inputs and ("leave_days" in override_inputs or "present_days" in override_inputs):
             leave_days = float(override_inputs.get("leave_days", 0.0) or 0.0)
@@ -234,11 +239,12 @@ class PayrollEngine:
                 total_absences = 0.0
                 effective_paid_leave = 0.0
                 unpaid_absence_days = 0.0
-        elif existing and existing.is_manual_override and existing.leave_days is not None:
-            leave_days = float(existing.leave_days)
-            absent_days = float(existing.absent_days if existing.absent_days is not None else max(0.0, float(effective_days_in_month) - present_days - leave_days))
-            if present_days > 0 or half_days_val > 0 or leave_days > 0:
-                total_absences = absent_days + leave_days
+        elif use_existing_override and existing.leave_days is not None:
+            # existing.leave_days already stores total_absences; never add existing.absent_days on top of it
+            total_absences = float(existing.leave_days)
+            leave_days = total_absences
+            absent_days = float(existing.absent_days if existing.absent_days is not None else 0.0)
+            if present_days > 0 or half_days_val > 0 or total_absences > 0:
                 effective_paid_leave = min(total_absences, paid_leave_cap)
                 unpaid_absence_days = max(0.0, total_absences - paid_leave_cap)
             else:
@@ -296,7 +302,7 @@ class PayrollEngine:
         elif override_inputs and ("lop_days" in override_inputs or "loss_of_pay_days" in override_inputs):
             late_lop_days = float(override_inputs.get("lop_days", override_inputs.get("loss_of_pay_days", 0.0)))
             qualifying_late_days = int(override_inputs.get("qualifying_late_days", late_lop_days * late_days_per_lop))
-        elif existing and existing.is_manual_override and existing.lop_days is not None:
+        elif use_existing_override and existing.lop_days is not None:
             late_lop_days = float(existing.lop_days)
             qualifying_late_days = int(existing.qualifying_late_days if existing.qualifying_late_days is not None else late_lop_days * late_days_per_lop)
         elif monthly_agg:
@@ -354,15 +360,15 @@ class PayrollEngine:
 
         half_days = float(
             override_inputs["half_days"] if override_inputs and "half_days" in override_inputs and override_inputs["half_days"] is not None
-            else (existing.half_days if existing and existing.is_manual_override and existing.half_days is not None else half_days_detected)
+            else (existing.half_days if use_existing_override and existing.half_days is not None else half_days_detected)
         )
         off_duty_days = float(
             override_inputs["off_duty_days"] if override_inputs and "off_duty_days" in override_inputs and override_inputs["off_duty_days"] is not None
-            else (existing.off_duty_days if existing and existing.is_manual_override and existing.off_duty_days is not None else 0.0)
+            else (existing.off_duty_days if use_existing_override and existing.off_duty_days is not None else 0.0)
         )
         collection = float(
             override_inputs["collection"] if override_inputs and "collection" in override_inputs and override_inputs["collection"] is not None
-            else (existing.collection if existing and existing.is_manual_override and existing.collection is not None else 0.0)
+            else (existing.collection if use_existing_override and existing.collection is not None else 0.0)
         )
         is_manual_override = bool(
             override_inputs.get("is_manual_override", True) if override_inputs and override_inputs.get("is_manual_override") is not None

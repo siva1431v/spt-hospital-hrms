@@ -520,6 +520,8 @@ async def update_payroll_record(
             "present_days": data.present_days if data.present_days is not None else rec.present_days,
             "half_days": data.half_days if data.half_days is not None else rec.half_days,
             "leave_days": data.leave_days if data.leave_days is not None else rec.leave_days,
+            # leave_days in PayrollRecord already stores total absences; don't add derived absent_days on top
+            "absent_days": 0.0,
             "off_duty_days": data.off_duty_days if data.off_duty_days is not None else rec.off_duty_days,
             "lop_days": data.lop_days if data.lop_days is not None else (data.loss_of_pay_days if data.loss_of_pay_days is not None else rec.lop_days),
             "collection": data.collection if data.collection is not None else (rec.collection or 0.0),
@@ -545,11 +547,14 @@ async def update_payroll_record(
     for field in [
         "present_days", "half_days", "leave_days", "paid_leave_days",
         "off_duty_days", "payable_days", "salary_part", "collection",
-        "lifetime_collection", "lop_days", "lop_deduction", "security_fund_deduction",
+        "lifetime_collection", "qualifying_late_days", "loss_of_pay_days",
+        "lop_days", "lop_deduction", "security_fund_deduction",
         "total_deductions", "carried_forward_deductions", "gross_salary",
         "net_salary", "is_manual_override", "status"
     ]:
         setattr(rec, field, getattr(updated_rec, field))
+    if data.is_manual_override is False:
+        rec.absent_days = updated_rec.absent_days
 
     # Replace items
     from sqlalchemy import delete
