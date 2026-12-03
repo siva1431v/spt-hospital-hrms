@@ -40,6 +40,7 @@ export default function ShiftsPage() {
   const [isSplit, setIsSplit] = useState(false)
   const [startTime2, setStartTime2] = useState('13:00')
   const [endTime2, setEndTime2] = useState('17:00')
+  const [isOvernight2, setIsOvernight2] = useState(false)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
 
   useEffect(() => {
@@ -111,6 +112,7 @@ export default function ShiftsPage() {
         is_split: isSplit,
         start_time_2: isSplit ? startTime2 : null,
         end_time_2: isSplit ? endTime2 : null,
+        is_overnight_2: isSplit ? isOvernight2 : false,
       }
       
       if (editingShift) {
@@ -152,8 +154,11 @@ export default function ShiftsPage() {
     setIsOvernight(shift.is_overnight)
     setGracePeriod(shift.grace_period_minutes)
     setIsSplit(shift.is_split || false)
-    if (shift.start_time_2) setStartTime2(shift.start_time_2)
-    if (shift.end_time_2) setEndTime2(shift.end_time_2)
+    const s2 = shift.start_time_2 || '18:30'
+    const e2 = shift.end_time_2 || '08:30'
+    setStartTime2(s2)
+    setEndTime2(e2)
+    setIsOvernight2(shift.is_overnight_2 ?? (e2 <= s2))
     setShowDialog(true)
   }
 
@@ -169,6 +174,7 @@ export default function ShiftsPage() {
     setIsSplit(false)
     setStartTime2('13:00')
     setEndTime2('17:00')
+    setIsOvernight2(false)
   }
 
   return (
@@ -243,14 +249,48 @@ export default function ShiftsPage() {
               </div>
 
               {isSplit && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-semibold">Start Time 2 (HH:MM) *</Label>
-                    <Input type="time" required value={startTime2} onChange={(e) => setStartTime2(e.target.value)} className="text-xs h-9" />
+                <div className="space-y-3 rounded-lg border border-teal-100 bg-teal-50/50 p-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-semibold">Window 2 Start (HH:MM) *</Label>
+                      <Input
+                        type="time"
+                        required
+                        value={startTime2}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          setStartTime2(v)
+                          if (v && endTime2) setIsOvernight2(endTime2 <= v)
+                        }}
+                        className="text-xs h-9 bg-white"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-semibold">Window 2 End (HH:MM) *</Label>
+                      <Input
+                        type="time"
+                        required
+                        value={endTime2}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          setEndTime2(v)
+                          if (startTime2 && v) setIsOvernight2(v <= startTime2)
+                        }}
+                        className="text-xs h-9 bg-white"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-semibold">End Time 2 (HH:MM) *</Label>
-                    <Input type="time" required value={endTime2} onChange={(e) => setEndTime2(e.target.value)} className="text-xs h-9" />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      id="overnight2"
+                      checked={isOvernight2}
+                      onChange={(e) => setIsOvernight2(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 h-4 w-4"
+                    />
+                    <Label htmlFor="overnight2" className="text-xs font-medium cursor-pointer">
+                      Window 2 is Overnight? (e.g. 18:30 to 09:30 next morning)
+                    </Label>
                   </div>
                 </div>
               )}

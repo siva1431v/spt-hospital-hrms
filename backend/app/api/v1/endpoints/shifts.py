@@ -72,6 +72,19 @@ async def delete_shift_alias(
     return {"message": "Alias deleted"}
 
 
+def _parse_time_str(t_str: str):
+    """Parse HH:MM or HH:MM:SS string into datetime.time."""
+    from datetime import time as dt_time
+    if not isinstance(t_str, str) or ":" not in t_str:
+        raise HTTPException(status_code=400, detail=f"Invalid time format '{t_str}'. Expected HH:MM.")
+    parts = t_str.strip().split(":")
+    try:
+        h, m = int(parts[0]), int(parts[1])
+        return dt_time(h, m)
+    except (ValueError, IndexError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid time value '{t_str}'. Expected HH:MM.") from exc
+
+
 def _shift_dict(s: Shift) -> dict:
     return {
         "id": s.id,
@@ -113,22 +126,38 @@ async def create_shift(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[object, Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.HR_ADMIN))],
 ):
-    from datetime import time as dt_time
-    existing = await db.execute(select(Shift).where(Shift.code == data["code"].upper()))
+    code = data["code"].upper().strip()
+    existing = await db.execute(select(Shift).where(Shift.code == code))
     if existing.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail=f"Shift code '{data['code']}' already exists.")
+        raise HTTPException(status_code=400, detail=f"Shift code '{code}' already exists.")
 
-    def parse_time(t_str: str) -> dt_time:
-        h, m = map(int, t_str.strip().split(":"))
-        return dt_time(h, m)
+    is_split = bool(data.get("is_split", False))
+    start_time_2 = None
+    end_time_2 = None
+    is_overnight_2 = False
+    if is_split:
+        raw_st2 = data.get("start_time_2")
+        raw_et2 = data.get("end_time_2")
+        if not raw_st2 or not raw_et2:
+            raise HTTPException(status_code=400, detail="Split shifts require both Window 2 start and end times.")
+        start_time_2 = _parse_time_str(raw_st2)
+        end_time_2 = _parse_time_str(raw_et2)
+        if data.get("is_overnight_2") is not None:
+            is_overnight_2 = bool(data["is_overnight_2"])
+        else:
+            is_overnight_2 = end_time_2 <= start_time_2
 
     shift = Shift(
         name=data["name"],
-        code=data["code"].upper(),
+        code=code,
         description=data.get("description"),
-        start_time=parse_time(data["start_time"]),
-        end_time=parse_time(data["end_time"]),
-        is_overnight=data.get("is_overnight", False),
+        start_time=_parse_time_str(data["start_time"]),
+        end_time=_parse_time_str(data["end_time"]),
+        is_overnight=bool(data.get("is_overnight", False)),
+        is_split=is_split,
+        start_time_2=start_time_2,
+        end_time_2=end_time_2,
+        is_overnight_2=is_overnight_2,
         grace_period_minutes=data.get("grace_period_minutes", 0),
         expected_working_minutes=data.get("expected_working_minutes", 480),
         ot_threshold_minutes=data.get("ot_threshold_minutes", 480),
@@ -157,21 +186,45 @@ async def update_shift(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[object, Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.HR_ADMIN))],
 ):
-    from datetime import time as dt_time
     result = await db.execute(select(Shift).where(Shift.id == shift_id))
     shift = result.scalar_one_or_none()
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
-    for field in ["name", "description", "is_overnight", "grace_period_minutes",
+
+    if "code" in data and data["code"]:
+        new_code = str(data["code"]).upper().strip()
+        if new_code != shift.code:
+            dup = await db.execute(select(Shift).where(Shift.code == new_code, Shift.id != shift_id))
+            if dup.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail=f"Shift code '{new_code}' already exists.")
+            shift.code = new_code
+
+    for field in ["name", "description", "is_overnight", "is_split", "grace_period_minutes",
                   "expected_working_minutes", "ot_threshold_minutes", "is_active"]:
         if field in data:
             setattr(shift, field, data[field])
-    if "start_time" in data:
-        h, m = map(int, data["start_time"].split(":"))
-        shift.start_time = dt_time(h, m)
-    if "end_time" in data:
-        h, m = map(int, data["end_time"].split(":"))
-        shift.end_time = dt_time(h, m)
+    if "start_time" in data and data["start_time"]:
+        shift.start_time = _parse_time_str(data["start_time"])
+    if "end_time" in data and data["end_time"]:
+        shift.end_time = _parse_time_str(data["end_time"])
+
+    if "start_time_2" in data:
+        shift.start_time_2 = _parse_time_str(data["start_time_2"]) if data["start_time_2"] else None
+    if "end_time_2" in data:
+        shift.end_time_2 = _parse_time_str(data["end_time_2"]) if data["end_time_2"] else None
+
+    if not shift.is_split:
+        shift.start_time_2 = None
+        shift.end_time_2 = None
+        shift.is_overnight_2 = False
+    else:
+        if not shift.start_time_2 or not shift.end_time_2:
+            raise HTTPException(status_code=400, detail="Split shifts require both Window 2 start and end times.")
+        if "is_overnight_2" in data and data["is_overnight_2"] is not None:
+            shift.is_overnight_2 = bool(data["is_overnight_2"])
+        elif "start_time_2" in data or "end_time_2" in data:
+            shift.is_overnight_2 = shift.end_time_2 <= shift.start_time_2
+
     await log_audit(db, current_user.id, "UPDATE", "Shift", str(shift.id), f"Updated shift {shift.code}")
     await db.commit()
     await db.refresh(shift)
